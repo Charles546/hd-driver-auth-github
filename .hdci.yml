@@ -107,7 +107,7 @@ stages:
           relay_track: update-registry
           relay_git_repo: Charles546/honeydipper-registry
           relayed_data:
-            manifest_file: podman.json
+            manifest_file: auth-github.json
             update_latest: true
             update_channel: stable
             version: '{{ trimPrefix "refs/tags/" .git_ref }}'
