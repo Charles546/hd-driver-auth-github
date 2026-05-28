@@ -37,9 +37,10 @@ var (
 	ErrMissingClientConfig = errors.New("missing GitHub OAuth client configuration")
 	ErrUserNotAuthorized   = errors.New("user not allowed by GitHub login restrictions")
 	ErrGitHubAPIFailed     = errors.New("GitHub API request failed")
+	ErrAuthCodeNotProvided = errors.New("authorization code not provided")
 )
 
-// GitHubUser represents a GitHub user retrieved from the API
+// GitHubUser represents a GitHub user retrieved from the API.
 type GitHubUser struct {
 	Login string `json:"login"`
 	Email string `json:"email"`
@@ -47,12 +48,12 @@ type GitHubUser struct {
 	Name  string `json:"name"`
 }
 
-// GitHubOrg represents a GitHub organization membership
+// GitHubOrg represents a GitHub organization membership.
 type GitHubOrg struct {
 	Login string `json:"login"`
 }
 
-// SessionToken represents a JWT session token payload
+// SessionToken represents a JWT session token payload.
 type SessionToken struct {
 	Subject         string   `json:"sub"`
 	Email           string   `json:"email"`
@@ -198,52 +199,41 @@ func (d *authGitHubDriver) initConfig() error {
 	}
 
 	// Get allowed users
-	d.allowedUsers = make(map[string]bool)
-	if users, ok := dipper.GetMapData(d.Options, "data.allowed_users"); ok {
-		if userList, ok := users.([]interface{}); ok {
-			for _, user := range userList {
-				if userStr, ok := user.(string); ok {
-					normalizedUser := strings.ToLower(strings.TrimSpace(userStr))
-					if normalizedUser != "" {
-						d.allowedUsers[normalizedUser] = true
-					}
-				}
-			}
-		}
-	}
+	d.allowedUsers = d.loadStringSetFromConfig("data.allowed_users")
 
 	// Get allowed organizations
-	d.allowedOrgs = make(map[string]bool)
-	if orgs, ok := dipper.GetMapData(d.Options, "data.allowed_orgs"); ok {
-		if orgList, ok := orgs.([]interface{}); ok {
-			for _, org := range orgList {
-				if orgStr, ok := org.(string); ok {
-					normalizedOrg := strings.ToLower(strings.TrimSpace(orgStr))
-					if normalizedOrg != "" {
-						d.allowedOrgs[normalizedOrg] = true
-					}
-				}
-			}
-		}
-	}
+	d.allowedOrgs = d.loadStringSetFromConfig("data.allowed_orgs")
 
 	// Get allowed teams (format: org:team)
-	d.allowedTeams = make(map[string]bool)
-	if teams, ok := dipper.GetMapData(d.Options, "data.allowed_teams"); ok {
-		if teamList, ok := teams.([]interface{}); ok {
-			for _, team := range teamList {
-				if teamStr, ok := team.(string); ok {
-					normalizedTeam := strings.ToLower(strings.TrimSpace(teamStr))
-					if normalizedTeam != "" {
-						d.allowedTeams[normalizedTeam] = true
-					}
-				}
+	d.allowedTeams = d.loadStringSetFromConfig("data.allowed_teams")
+
+	log.Debugf("[%s] GitHub OAuth2 driver initialized with Client ID: %s", d.Service, clientID)
+
+	return nil
+}
+
+func (d *authGitHubDriver) loadStringSetFromConfig(key string) map[string]bool {
+	result := make(map[string]bool)
+	items, ok := dipper.GetMapData(d.Options, key)
+	if !ok {
+		return result
+	}
+
+	itemList, ok := items.([]interface{})
+	if !ok {
+		return result
+	}
+
+	for _, item := range itemList {
+		if s, ok := item.(string); ok {
+			normalized := strings.ToLower(strings.TrimSpace(s))
+			if normalized != "" {
+				result[normalized] = true
 			}
 		}
 	}
 
-	log.Debugf("[%s] GitHub OAuth2 driver initialized with Client ID: %s", d.Service, clientID)
-	return nil
+	return result
 }
 
 func (d *authGitHubDriver) isLoginAllowed(login string, orgs []string) bool {
@@ -324,7 +314,6 @@ func (d *authGitHubDriver) verifyAndExtractClaims(tokenString string) (*SessionT
 	parsed, err := jwt.ParseWithClaims(tokenString, token, func(token *jwt.Token) (interface{}, error) {
 		return d.jwtSigningKey, nil
 	})
-
 	if err != nil {
 		return nil, ErrInvalidTokenFormat
 	}
@@ -375,7 +364,7 @@ func (d *authGitHubDriver) ensureGitHubTokenValid(claims *SessionToken) (bool, e
 		Expiry:       time.Unix(claims.GitHubTokenExp, 0),
 	}).Token()
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("refreshing oauth2 token: %w", err)
 	}
 
 	if refreshed.AccessToken != "" {
@@ -394,7 +383,12 @@ func (d *authGitHubDriver) ensureGitHubTokenValid(claims *SessionToken) (bool, e
 func (d *authGitHubDriver) signClaims(claims *SessionToken) (string, error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 
-	return token.SignedString(d.jwtSigningKey)
+	signed, err := token.SignedString(d.jwtSigningKey)
+	if err != nil {
+		return "", fmt.Errorf("signing JWT claims: %w", err)
+	}
+
+	return signed, nil
 }
 
 func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
@@ -404,7 +398,7 @@ func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
 	// Parse authorization code
 	code, ok := dipper.GetMapDataStr(m.Payload, "code")
 	if !ok {
-		panic(errors.New("authorization code not provided"))
+		panic(ErrAuthCodeNotProvided)
 	}
 
 	ctx := context.Background()
@@ -469,7 +463,7 @@ func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
 func (d *authGitHubDriver) getGitHubUser(ctx context.Context, token string) (*GitHubUser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.githubAPIURL("/user"), nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("creating GitHub user request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -477,24 +471,24 @@ func (d *authGitHubDriver) getGitHubUser(ctx context.Context, token string) (*Gi
 
 	resp, err := d.getHTTPClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("executing GitHub user request: %w", err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub API returned status %d: %w", resp.StatusCode, ErrGitHubAPIFailed)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading GitHub user response: %w", err)
 	}
 
 	var user GitHubUser
 	if err := json.Unmarshal(body, &user); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unmarshaling GitHub user data: %w", err)
 	}
 
 	return &user, nil
@@ -503,7 +497,7 @@ func (d *authGitHubDriver) getGitHubUser(ctx context.Context, token string) (*Gi
 func (d *authGitHubDriver) getUserOrganizations(ctx context.Context, token string) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.githubAPIURL("/user/orgs"), nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("creating GitHub orgs request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -511,24 +505,24 @@ func (d *authGitHubDriver) getUserOrganizations(ctx context.Context, token strin
 
 	resp, err := d.getHTTPClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("executing GitHub orgs request: %w", err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub API returned status %d: %w", resp.StatusCode, ErrGitHubAPIFailed)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading GitHub orgs response: %w", err)
 	}
 
 	var orgs []GitHubOrg
 	if err := json.Unmarshal(body, &orgs); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unmarshaling GitHub orgs data: %w", err)
 	}
 
 	var orgNames []string
@@ -630,7 +624,8 @@ func (d *authGitHubDriver) generateStateToken() (string, error) {
 	b := make([]byte, 32)
 	_, err := rand.Read(b)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("generating random state token: %w", err)
 	}
+
 	return base64.StdEncoding.EncodeToString(b), nil
 }

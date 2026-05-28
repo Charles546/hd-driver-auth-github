@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func TestVerifyAndExtractTokenExpired(t *testing.T) {
 
 	// Verify and extract - should fail with ErrTokenExpired
 	_, err = driver.verifyAndExtractToken(tokenStr)
-	if err != ErrTokenExpired {
+	if !errors.Is(err, ErrTokenExpired) {
 		t.Errorf("expected ErrTokenExpired, got %v", err)
 	}
 }
@@ -221,7 +222,7 @@ func TestEnsureGitHubTokenValidExpiredWithoutRefreshToken(t *testing.T) {
 	if refreshed {
 		t.Fatalf("expected refresh indicator to be false")
 	}
-	if err != ErrGitHubTokenExpired {
+	if !errors.Is(err, ErrGitHubTokenExpired) {
 		t.Fatalf("expected ErrGitHubTokenExpired, got %v", err)
 	}
 }
@@ -234,7 +235,7 @@ func TestVerifyAndExtractTokenInvalid(t *testing.T) {
 
 	// Invalid token string
 	_, err := driver.verifyAndExtractToken("invalid.token.string")
-	if err != ErrInvalidTokenFormat {
+	if !errors.Is(err, ErrInvalidTokenFormat) {
 		t.Errorf("expected ErrInvalidTokenFormat, got %v", err)
 	}
 }
