@@ -19,6 +19,14 @@ import (
 	"github.com/honeydipper/honeydipper/v4/pkg/dipper"
 )
 
+var (
+	ErrMissingPrincipal         = errors.New("missing principal")
+	ErrInvalidPrincipalFormat   = errors.New("invalid principal format")
+	ErrMissingSubject           = errors.New("missing subject in principal")
+	ErrMissingEntitlementTarget = errors.New("missing entitlementTarget")
+	ErrOrgMembershipInactive    = errors.New("organization membership is not active")
+)
+
 // checkEntitlements verifies if a user has access to a given GitHub target.
 // The target is a gh_slug that can be either an org or an owner/repo pair.
 func (d *authGitHubDriver) checkEntitlements(m *dipper.Message) {
@@ -28,26 +36,26 @@ func (d *authGitHubDriver) checkEntitlements(m *dipper.Message) {
 	principalData, ok := dipper.GetMapData(m.Payload, "principal")
 	if !ok {
 		log.Debugf("[%s] Missing principal in check_entitlements request", d.Service)
-		panic(errors.New("missing principal"))
+		panic(ErrMissingPrincipal)
 	}
 
 	principalMap, ok := principalData.(map[string]interface{})
 	if !ok {
 		log.Debugf("[%s] Invalid principal format in check_entitlements request", d.Service)
-		panic(errors.New("invalid principal format"))
+		panic(ErrInvalidPrincipalFormat)
 	}
 
 	subject, ok := getPrincipalString(principalMap, "Subject", "subject")
 	if !ok || subject == "" {
 		log.Debugf("[%s] Missing subject in principal for check_entitlements", d.Service)
-		panic(errors.New("missing subject in principal"))
+		panic(ErrMissingSubject)
 	}
 	accessToken := getPrincipalAccessToken(principalMap)
 
 	entitlementTarget, ok := dipper.GetMapDataStr(m.Payload, "entitlementTarget")
 	if !ok || entitlementTarget == "" {
 		log.Debugf("[%s] Missing entitlementTarget in check_entitlements request", d.Service)
-		panic(errors.New("missing entitlementTarget"))
+		panic(ErrMissingEntitlementTarget)
 	}
 
 	derivedSubjects := d.deriveSubjects(subject, entitlementTarget, accessToken)
@@ -154,12 +162,8 @@ func (d *authGitHubDriver) getOrgRole(username, accessToken, orgName string) (st
 	}
 
 	if accessToken != "" {
-		membership, err := d.getOrgMembership(accessToken, orgName)
-		if err == nil {
-			role := normalizeOrgRole(membership.Role)
-			if role != "" {
-				return role, true
-			}
+		if role, ok := d.getOrgRoleFromAPI(accessToken, orgName); ok {
+			return role, true
 		}
 	}
 
@@ -168,6 +172,20 @@ func (d *authGitHubDriver) getOrgRole(username, accessToken, orgName string) (st
 	}
 
 	return "", false
+}
+
+func (d *authGitHubDriver) getOrgRoleFromAPI(accessToken, orgName string) (string, bool) {
+	membership, err := d.getOrgMembership(accessToken, orgName)
+	if err != nil {
+		return "", false
+	}
+
+	role := normalizeOrgRole(membership.Role)
+	if role == "" {
+		return "", false
+	}
+
+	return role, true
 }
 
 func normalizeOrgRole(role string) string {
@@ -189,29 +207,37 @@ func (d *authGitHubDriver) getRepoRole(username, accessToken, owner, repo string
 	}
 
 	if accessToken != "" {
-		repoInfo, err := d.getRepoAccess(accessToken, owner, repo)
-		if err == nil {
-			if strings.EqualFold(repoInfo.Owner.Login, username) {
-				return "owner", true
-			}
-
-			if repoInfo.Permissions["admin"] {
-				return "owner", true
-			}
-			if repoInfo.Permissions["maintain"] {
-				return "maintainer", true
-			}
-			if repoInfo.Permissions["push"] {
-				return "collaborator", true
-			}
-			if repoInfo.Permissions["triage"] || repoInfo.Permissions["pull"] {
-				return "member", true
-			}
+		if role, ok := d.getRepoRoleFromAPI(username, accessToken, owner, repo); ok {
+			return role, true
 		}
 	}
 
 	if d.isRepoCollaborator(username, owner, repo) {
 		return "collaborator", true
+	}
+
+	return "", false
+}
+
+func (d *authGitHubDriver) getRepoRoleFromAPI(username, accessToken, owner, repo string) (string, bool) {
+	repoInfo, err := d.getRepoAccess(accessToken, owner, repo)
+	if err != nil {
+		return "", false
+	}
+
+	if strings.EqualFold(repoInfo.Owner.Login, username) {
+		return "owner", true
+	}
+
+	switch {
+	case repoInfo.Permissions["admin"]:
+		return "owner", true
+	case repoInfo.Permissions["maintain"]:
+		return "maintainer", true
+	case repoInfo.Permissions["push"]:
+		return "collaborator", true
+	case repoInfo.Permissions["triage"] || repoInfo.Permissions["pull"]:
+		return "member", true
 	}
 
 	return "", false
@@ -241,21 +267,21 @@ func (d *authGitHubDriver) getOrgMembership(accessToken, orgName string) (*orgMe
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub API returned status %d: %w", resp.StatusCode, ErrGitHubAPIFailed)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading org membership response: %w", err)
 	}
 
 	membership := &orgMembership{}
 	if err := json.Unmarshal(body, membership); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unmarshaling org membership data: %w", err)
 	}
 
 	if !strings.EqualFold(membership.State, "active") {
-		return nil, errors.New("organization membership is not active")
+		return nil, ErrOrgMembershipInactive
 	}
 
 	return membership, nil
@@ -271,17 +297,17 @@ func (d *authGitHubDriver) getRepoAccess(accessToken, owner, repo string) (*repo
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub API returned status %d: %w", resp.StatusCode, ErrGitHubAPIFailed)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading repo access response: %w", err)
 	}
 
 	repoInfo := &repoAccess{}
 	if err := json.Unmarshal(body, repoInfo); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("unmarshaling repo access data: %w", err)
 	}
 
 	return repoInfo, nil
@@ -293,13 +319,18 @@ func (d *authGitHubDriver) githubAPIGet(accessToken, path string) (*http.Respons
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.githubAPIURL(path), nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("creating GitHub API request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	return d.getHTTPClient().Do(req)
+	resp, err := d.getHTTPClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("executing GitHub API request: %w", err)
+	}
+
+	return resp, nil
 }
 
 // isOrgMember checks if a user is a member of an organization.
@@ -313,6 +344,7 @@ func (d *authGitHubDriver) isOrgMember(username, orgName string) bool {
 
 	if !exists || cached == nil {
 		log.Debugf("[%s] No cached user info for %s", d.Service, username)
+
 		return false
 	}
 
@@ -321,6 +353,7 @@ func (d *authGitHubDriver) isOrgMember(username, orgName string) bool {
 		d.cacheMutex.Lock()
 		delete(d.tokenCache, username)
 		d.cacheMutex.Unlock()
+
 		return false
 	}
 
@@ -346,5 +379,6 @@ func (d *authGitHubDriver) isRepoCollaborator(username, owner, repo string) bool
 	}
 
 	log.Debugf("[%s] User %s is not a collaborator on %s/%s", d.Service, username, owner, repo)
+
 	return false
 }
