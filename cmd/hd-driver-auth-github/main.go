@@ -433,6 +433,7 @@ func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
 	m.Reply <- dipper.Message{
 		Payload: map[string]interface{}{
 			"token":    sessionToken,
+			"subject":  githubUser.Login,
 			"username": githubUser.Login,
 			"email":    githubUser.Email,
 		},
@@ -580,6 +581,7 @@ func (d *authGitHubDriver) principalFromClaims(claims *SessionToken, rotatedJWT 
 		"Subject":     claims.Subject,
 		"ProfileName": profileName,
 		"SID":         claims.SID,
+		"IssuedAt":    claims.IssuedAt,
 		"Data":        data,
 	}
 }

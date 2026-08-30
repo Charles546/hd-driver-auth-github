@@ -26,26 +26,28 @@ const DefaultLegacyKeyWindow = 7 * 24 * time.Hour
 
 // verifyAndExtractClaims validates a token using the new key and, within the
 // dual-key verify window, the legacy key as a fallback.
+//
+// jwtParse returns nil on any parse/validation failure, so a non-nil parsed
+// token is guaranteed to be Valid and to carry the SessionToken claims we
+// requested. The branch bails out on the first key that validates the token.
 func (d *authGitHubDriver) verifyAndExtractClaims(tokenString string) (*SessionToken, error) {
 	claims := &SessionToken{}
-	parsed := jwtParse(tokenString, claims, d.verifyKey(d.signingKey))
-	if parsed == nil && d.legacyKey != nil {
-		// During the dual-key window also try the legacy key.
+	if parsed := jwtParse(tokenString, claims, d.verifyKey(d.signingKey)); parsed != nil {
+		return d.confirmNotExpired(claims)
+	}
+	if d.legacyKey != nil {
 		claims = &SessionToken{}
-		parsed = jwtParse(tokenString, claims, d.verifyKey(d.legacyKey))
-	}
-	if parsed == nil {
-		return nil, ErrInvalidTokenFormat
-	}
-	if claims2, ok := parsed.Claims.(*SessionToken); ok {
-		claims = claims2
-	} else if !parsed.Valid {
-		return nil, ErrInvalidTokenFormat
-	}
-	if !parsed.Valid {
-		return nil, ErrInvalidTokenFormat
+		if parsed := jwtParse(tokenString, claims, d.verifyKey(d.legacyKey)); parsed != nil {
+			return d.confirmNotExpired(claims)
+		}
 	}
 
+	return nil, ErrInvalidTokenFormat
+}
+
+// confirmNotExpired returns the claims once they are confirmed to be within
+// the token's validity window.
+func (d *authGitHubDriver) confirmNotExpired(claims *SessionToken) (*SessionToken, error) {
 	if claims.ExpiresAt < time.Now().Unix() {
 		return nil, ErrTokenExpired
 	}

@@ -272,10 +272,17 @@ func TestPrincipalFromClaims(t *testing.T) {
 		Email:         "test@example.com",
 		GitHubToken:   "gh-access-token",
 		Organizations: []string{"honeydipper"},
+		IssuedAt:      1700000000,
 	}, "rotated-jwt")
 
 	if principal["Subject"] != "testuser" {
 		t.Fatalf("expected subject in principal")
+	}
+
+	// F2: the principal must expose the token's issuance time so the daemon can
+	// anchor lazy session registration to actual issuance, not first-seen.
+	if principal["IssuedAt"] != int64(1700000000) {
+		t.Fatalf("expected IssuedAt in principal, got %#v", principal["IssuedAt"])
 	}
 
 	if principal["ProfileName"] != "Test User" {

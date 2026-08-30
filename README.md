@@ -188,7 +188,9 @@ policies:
 2. **Token Exchange**:
    - Driver exchanges code for GitHub access token
    - Fetches user information from GitHub API
-   - Creates JWT session token for web UI
+   - Creates JWT session token for web UI, embedding the daemon-minted `sid`
+   - Returns the login as both `subject` and `username` (plus `email`) so the
+     daemon can register the login session eagerly
 
 3. **API Requests**:
    - Web UI sends requests with JWT in `Authorization: Bearer <token>` header
