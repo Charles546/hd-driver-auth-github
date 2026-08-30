@@ -55,7 +55,11 @@ type GitHubOrg struct {
 
 // SessionToken represents a JWT session token payload.
 type SessionToken struct {
-	Subject         string   `json:"sub"`
+	Subject string `json:"sub"`
+	// SID is the daemon-minted opaque session identifier embedded in the token.
+	// It is stable across token rotation and is the primary key of the
+	// server-side session store.
+	SID             string   `json:"sid"`
 	Email           string   `json:"email"`
 	Name            string   `json:"name,omitempty"`
 	Organizations   []string `json:"org,omitempty"`
@@ -80,7 +84,8 @@ type authGitHubDriver struct {
 	allowedOrgs             map[string]bool
 	allowedTeams            map[string]bool
 	allowWhenNoRestrictions bool
-	jwtSigningKey           []byte
+	signingKey              []byte
+	legacyKey               []byte
 	tokenExpiration         time.Duration
 	httpClient              *http.Client
 	apiBaseURL              string
@@ -184,12 +189,14 @@ func (d *authGitHubDriver) initConfig() error {
 		}
 	}
 
-	// Generate or load JWT signing key
-	d.jwtSigningKey = []byte(clientSecret) // Use OAuth secret as JWT signing key
-	if len(d.jwtSigningKey) < 32 {
-		// Pad with zeros if too short
-		padding := make([]byte, 32-len(d.jwtSigningKey))
-		d.jwtSigningKey = append(d.jwtSigningKey, padding...)
+	// Load the dedicated per-driver session token signing key (NOT the OAuth
+	// client secret). A legacy key may also be configured for the dual-key
+	// verify window during rollout.
+	if err := d.loadSigningKeys(clientSecret); err != nil {
+		return err
+	}
+	if len(d.signingKey) == 0 {
+		return ErrMissingSigningKey
 	}
 
 	// By default, preserve legacy behavior and allow login when no user/org restrictions are configured.
@@ -309,27 +316,6 @@ func (d *authGitHubDriver) authWebRequest(m *dipper.Message) {
 	}
 }
 
-func (d *authGitHubDriver) verifyAndExtractClaims(tokenString string) (*SessionToken, error) {
-	token := &SessionToken{}
-	parsed, err := jwt.ParseWithClaims(tokenString, token, func(token *jwt.Token) (interface{}, error) {
-		return d.jwtSigningKey, nil
-	})
-	if err != nil {
-		return nil, ErrInvalidTokenFormat
-	}
-
-	claims, ok := parsed.Claims.(*SessionToken)
-	if !ok || !parsed.Valid {
-		return nil, ErrInvalidTokenFormat
-	}
-
-	if claims.ExpiresAt < time.Now().Unix() {
-		return nil, ErrTokenExpired
-	}
-
-	return claims, nil
-}
-
 func (d *authGitHubDriver) verifyAndExtractToken(tokenString string) (string, error) {
 	claims, err := d.verifyAndExtractClaims(tokenString)
 	if err != nil {
@@ -380,17 +366,6 @@ func (d *authGitHubDriver) ensureGitHubTokenValid(claims *SessionToken) (bool, e
 	return true, nil
 }
 
-func (d *authGitHubDriver) signClaims(claims *SessionToken) (string, error) {
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-
-	signed, err := token.SignedString(d.jwtSigningKey)
-	if err != nil {
-		return "", fmt.Errorf("signing JWT claims: %w", err)
-	}
-
-	return signed, nil
-}
-
 func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
 	log := d.GetLogger()
 	m = dipper.DeserializePayload(m)
@@ -400,6 +375,10 @@ func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
 	if !ok {
 		panic(ErrAuthCodeNotProvided)
 	}
+
+	// The daemon is the sole authority for minting the session id; it passes it
+	// in the callback RPC so the driver embeds the same sid in its token.
+	sid, _ := dipper.GetMapDataStr(m.Payload, "sid")
 
 	ctx := context.Background()
 
@@ -444,7 +423,7 @@ func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
 	d.cacheMutex.Unlock()
 
 	// Create session token
-	sessionToken, err := d.createSessionToken(githubUser, oauthToken, orgs)
+	sessionToken, err := d.createSessionToken(githubUser, oauthToken, orgs, sid)
 	if err != nil {
 		log.Debugf("[%s] Failed to create session token: %v", d.Service, err)
 		panic(err)
@@ -454,6 +433,7 @@ func (d *authGitHubDriver) githubOAuthCallback(m *dipper.Message) {
 	m.Reply <- dipper.Message{
 		Payload: map[string]interface{}{
 			"token":    sessionToken,
+			"subject":  githubUser.Login,
 			"username": githubUser.Login,
 			"email":    githubUser.Email,
 		},
@@ -533,7 +513,7 @@ func (d *authGitHubDriver) getUserOrganizations(ctx context.Context, token strin
 	return orgNames, nil
 }
 
-func (d *authGitHubDriver) createSessionToken(user *GitHubUser, oauthToken *oauth2.Token, orgs []string) (string, error) {
+func (d *authGitHubDriver) createSessionToken(user *GitHubUser, oauthToken *oauth2.Token, orgs []string, sid string) (string, error) {
 	now := time.Now()
 	expiresAt := now.Add(d.tokenExpiration)
 	accessToken := ""
@@ -549,6 +529,7 @@ func (d *authGitHubDriver) createSessionToken(user *GitHubUser, oauthToken *oaut
 
 	claims := &SessionToken{
 		Subject:         user.Login,
+		SID:             sid,
 		Email:           user.Email,
 		Name:            user.Name,
 		Organizations:   orgs,
@@ -599,6 +580,8 @@ func (d *authGitHubDriver) principalFromClaims(claims *SessionToken, rotatedJWT 
 	return map[string]interface{}{
 		"Subject":     claims.Subject,
 		"ProfileName": profileName,
+		"SID":         claims.SID,
+		"IssuedAt":    claims.IssuedAt,
 		"Data":        data,
 	}
 }

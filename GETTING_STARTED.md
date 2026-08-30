@@ -77,10 +77,10 @@ hd-driver-auth-github/
 - Optional team-based restrictions
 
 ### JWT Session Tokens
-- HS256 signed with OAuth client secret
-- Contains: username, email, GitHub ID, organizations (optional)
+- HS256 signed with a dedicated per-driver HMAC key (NOT the OAuth client secret)
+- Contains: username, sid (daemon-minted session id), email, GitHub ID, organizations (optional)
 - Configurable expiration (default: 24 hours)
-- Email verification built-in
+- Optional dual-key verify window for smooth signing-key rotation
 
 ### Casbin Authorization
 - Direct user-based rules: `p, username, object, action, auth-github`
@@ -159,6 +159,8 @@ Place the binary in your Honeydipper drivers directory and reference in config.
 - `allow_when_no_restrictions` - Allows login when both allowed_users and allowed_orgs are empty (default: true)
 - `allowed_teams` - List of teams as `org:team` for finer-grained restrictions
 - `token_expiration` - JWT lifetime in seconds (default: 86400 = 24 hours)
+- `session_signing_key` / `SESSION_SIGNING_KEY` - dedicated HMAC signing key
+- `session_legacy_key` / `SESSION_LEGACY_KEY` - legacy key accepted during the dual-key verify window
 - `cache_ttl` - User info cache lifetime in seconds (default: 3600 = 1 hour)
 - `cache_size` - Maximum number of cached users (default: 1000)
 

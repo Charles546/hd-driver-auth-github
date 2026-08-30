@@ -188,7 +188,9 @@ policies:
 2. **Token Exchange**:
    - Driver exchanges code for GitHub access token
    - Fetches user information from GitHub API
-   - Creates JWT session token for web UI
+   - Creates JWT session token for web UI, embedding the daemon-minted `sid`
+   - Returns the login as both `subject` and `username` (plus `email`) so the
+     daemon can register the login session eagerly
 
 3. **API Requests**:
    - Web UI sends requests with JWT in `Authorization: Bearer <token>` header
@@ -212,10 +214,35 @@ AUTH_GITHUB_REDIRECT_URI - OAuth callback URL (optional, uses config default)
 
 The driver generates JWT tokens containing:
 - `sub` (subject): GitHub username
+- `sid`: daemon-minted opaque session id, stable across token rotation (the
+  primary key of the server-side session store)
 - `email`: GitHub user's email (if available)
 - `iat` (issued at): Token creation time
 - `exp` (expiration): Token expiration (default: 24 hours)
 - `org` (organizations): List of GitHub organizations the user belongs to (if queried)
+
+### Signing Key
+
+Session tokens are signed with a **dedicated per-driver HMAC key**, not the
+OAuth client secret and not the daemon JWT signing key. Configure it via:
+
+- `data.session_signing_key` (or `SESSION_SIGNING_KEY` env var)
+- `data.session_signing_key_file` (or `SESSION_SIGNING_KEY_FILE` env var)
+
+If no dedicated key is configured, a deterministic key is derived by hashing
+the OAuth client secret so existing deployments keep working during transition.
+
+For a smooth rollout, a **dual-key verify window** accepts tokens signed with a
+previous legacy key for a configurable period (~7 days by default) while still
+signing only with the new key:
+
+- `data.session_legacy_key` (or `SESSION_LEGACY_KEY` env var)
+- `data.session_legacy_key_file` (or `SESSION_LEGACY_KEY_FILE` env var)
+- `data.session_legacy_key_start` - RFC3339 window start (default: now)
+- `data.session_legacy_key_window` - how long the legacy key is accepted
+  (default: `168h`)
+
+After the window closes, the legacy key is no longer used for verification.
 
 ## Casbin Integration Details
 

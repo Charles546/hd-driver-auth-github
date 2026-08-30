@@ -94,6 +94,16 @@ drivers:
     # JWT session token settings
     token_expiration: 86400  # 24 hours in seconds
 
+    # Dedicated per-driver HMAC signing key for session tokens.
+    # NOT the OAuth client secret. Can also be set via SESSION_SIGNING_KEY env.
+    # session_signing_key: $nil
+    # session_signing_key_file: /path/to/key
+
+    # Optional dual-key verify window for signing-key rotation (~7 days).
+    # session_legacy_key: $nil
+    # session_legacy_key_start: '2026-01-01T00:00:00Z'
+    # session_legacy_key_window: 168h
+
     # User information cache settings
     cache_ttl: 3600  # Cache entries expire after 1 hour
     cache_size: 1000  # Maximum number of cached users
