@@ -23,7 +23,7 @@ import (
 
 func TestCreateSessionToken(t *testing.T) {
 	driver := &authGitHubDriver{
-		jwtSigningKey:   []byte("test-secret-key-32-bytes-long!!!"),
+		signingKey:      []byte("test-secret-key-32-bytes-long!!!"),
 		tokenExpiration: time.Hour,
 	}
 
@@ -38,7 +38,7 @@ func TestCreateSessionToken(t *testing.T) {
 		AccessToken:  "gh-access-token",
 		RefreshToken: "gh-refresh-token",
 		Expiry:       time.Now().Add(30 * time.Minute),
-	}, []string{"honeydipper"})
+	}, []string{"honeydipper"}, "test-sid")
 	if err != nil {
 		t.Fatalf("createSessionToken failed: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestCreateSessionToken(t *testing.T) {
 	// Verify token can be parsed
 	token := &SessionToken{}
 	parsed, err := jwt.ParseWithClaims(tokenStr, token, func(token *jwt.Token) (interface{}, error) {
-		return driver.jwtSigningKey, nil
+		return driver.signingKey, nil
 	})
 	if err != nil {
 		t.Fatalf("failed to parse token: %v", err)
@@ -92,7 +92,7 @@ func TestCreateSessionToken(t *testing.T) {
 
 func TestVerifyAndExtractToken(t *testing.T) {
 	driver := &authGitHubDriver{
-		jwtSigningKey:   []byte("test-secret-key-32-bytes-long!!!"),
+		signingKey:      []byte("test-secret-key-32-bytes-long!!!"),
 		tokenExpiration: time.Hour,
 	}
 
@@ -107,7 +107,7 @@ func TestVerifyAndExtractToken(t *testing.T) {
 	tokenStr, err := driver.createSessionToken(user, &oauth2.Token{
 		AccessToken: "gh-access-token",
 		Expiry:      time.Now().Add(30 * time.Minute),
-	}, []string{"honeydipper"})
+	}, []string{"honeydipper"}, "test-sid")
 	if err != nil {
 		t.Fatalf("failed to create token: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestVerifyAndExtractToken(t *testing.T) {
 
 func TestVerifyAndExtractTokenExpired(t *testing.T) {
 	driver := &authGitHubDriver{
-		jwtSigningKey:   []byte("test-secret-key-32-bytes-long!!!"),
+		signingKey:      []byte("test-secret-key-32-bytes-long!!!"),
 		tokenExpiration: -time.Hour, // Expired token
 	}
 
@@ -140,7 +140,7 @@ func TestVerifyAndExtractTokenExpired(t *testing.T) {
 	tokenStr, err := driver.createSessionToken(user, &oauth2.Token{
 		AccessToken: "gh-access-token",
 		Expiry:      time.Now().Add(30 * time.Minute),
-	}, nil)
+	}, nil, "test-sid")
 	if err != nil {
 		t.Fatalf("failed to create token: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestEnsureGitHubTokenValidExpiredWithoutRefreshToken(t *testing.T) {
 
 func TestVerifyAndExtractTokenInvalid(t *testing.T) {
 	driver := &authGitHubDriver{
-		jwtSigningKey:   []byte("test-secret-key-32-bytes-long!!!"),
+		signingKey:      []byte("test-secret-key-32-bytes-long!!!"),
 		tokenExpiration: time.Hour,
 	}
 
